@@ -45,6 +45,17 @@ https://your-domain.pages.dev/www.pixiv.net/https://i.pximg.net/img-master/img/x
 | `X-Debug-Upstream-IP` | 向上游传递的 IP 链路 |
 | `X-Debug-Upstream-UA` | 向上游传递的 User-Agent |
 | `X-Debug-Proxy-Status` | 代理层最终响应状态与所用模式 |
+| `X-Cache-Status` | 边缘缓存命中状态（HIT 命中 / MISS 未命中） |
+
+## 边缘缓存
+
+代理响应通过 [Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) 缓存在边缘节点：
+
+- **命中**：同一 URL 的重复 GET 请求直接从缓存返回，不再回源，并自动支持 `Range → 206` 切片与 `ETag → 304` 协商
+- **写入条件**：仅 GET + 200 + 上游未禁止缓存（`no-store` / `no-cache` / `private` / `max-age=0` 的响应不缓存）
+- **TTL**：优先沿用上游 `Cache-Control`，上游未提供时默认缓存 1 小时
+- **缓存范围**：按数据中心（colo）缓存，各地区首次访问会各自回源一次预热
+- 官方确认 Pages Functions 在 `*.pages.dev` 域名上即可使用 Cache API，无需自定义域名
 
 ## 本地开发
 

@@ -6,13 +6,13 @@
 const PROXY_ROUTE = /^(?:[^/]+\/)?https?:\//i;
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const rawPath = url.pathname.slice(1);
 
     // 代理路由：/https://... 或 /伪装域名/https://...
     if (PROXY_ROUTE.test(rawPath)) {
-      return handleProxy(request, url);
+      return handleProxy(request, url, ctx);
     }
 
     // 其余请求：交给静态资源服务（index.html / favicon 等）
@@ -20,7 +20,7 @@ export default {
   },
 };
 
-async function handleProxy(request, url) {
+async function handleProxy(request, url, ctx) {
   // ==========================================
   // OPTIONS 预检：CORS 全开放，不限制任何来源
   // ==========================================
@@ -34,6 +34,25 @@ async function handleProxy(request, url) {
         'Access-Control-Max-Age': '86400',
       }
     });
+  }
+
+  // ==========================================
+  // 0. 边缘缓存查询（Cloudflare Cache API，按数据中心缓存）
+  //    命中时自动支持 Range→206 切片与 If-None-Match→304 协商
+  // ==========================================
+  const cache = caches.default;
+  if (request.method === 'GET') {
+    const cached = await cache.match(request);
+    if (cached) {
+      // 压缩编码兼容检查：缓存副本的编码须为客户端所支持，否则回源
+      const enc = cached.headers.get('content-encoding');
+      const clientAE = request.headers.get('accept-encoding') || '';
+      if (!enc || clientAE.includes(enc)) {
+        const hit = new Response(cached.body, cached);
+        hit.headers.set('X-Cache-Status', 'HIT');
+        return hit;
+      }
+    }
   }
 
   // ==========================================
@@ -330,13 +349,31 @@ async function handleProxy(request, url) {
     responseHeaders.set('X-Debug-Upstream-UA', finalDebug.ua);
     responseHeaders.set('X-Debug-Proxy-Status', `${usedMode} → Layer-1: ${response.status}`);
     responseHeaders.set('Access-Control-Expose-Headers',
-      'X-Debug-Fake-Referer, X-Debug-Upstream-IP, X-Debug-Upstream-UA, X-Debug-Proxy-Status, Content-Range, Content-Disposition');
+      'X-Cache-Status, X-Debug-Fake-Referer, X-Debug-Upstream-IP, X-Debug-Upstream-UA, X-Debug-Proxy-Status, Content-Range, Content-Disposition');
 
-    return new Response(response.body, {
+    const finalResponse = new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
       headers: responseHeaders
     });
+
+    // ==========================================
+    // 9. 写入边缘缓存：仅 GET + 200 + 上游允许缓存
+    // ==========================================
+    if (request.method === 'GET' && finalResponse.status === 200) {
+      const upstreamCC = (response.headers.get('cache-control') || '').toLowerCase();
+      if (!/no-store|no-cache|private|max-age\s*=\s*0/.test(upstreamCC)) {
+        const cachedCopy = finalResponse.clone();
+        if (!cachedCopy.headers.has('cache-control')) {
+          // 上游未提供缓存策略时，默认缓存 1 小时
+          cachedCopy.headers.set('Cache-Control', 'public, max-age=3600');
+        }
+        ctx.waitUntil(cache.put(url.toString(), cachedCopy).catch(() => {}));
+        finalResponse.headers.set('X-Cache-Status', 'MISS');
+      }
+    }
+
+    return finalResponse;
 
   } catch (error) {
     return getErrorResponse(500, `网关异常通道触发: ${error.message}`);
