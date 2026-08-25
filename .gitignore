@@ -1,0 +1,8 @@
+# Wrangler 本地缓存与状态
+.wrangler/
+
+# Cloudflare 本地 secrets
+.dev.vars
+
+# 依赖
+node_modules/
